@@ -1,307 +1,163 @@
-const page = document.querySelector(".profile-page");
-const audio = document.querySelector(".audio");
-const range = document.querySelector(".song-range");
-const elapsedLabel = document.querySelector(".elapsed");
-const durationLabel = document.querySelector(".duration");
-const albumState = document.querySelector(".album-state");
-const mainToggle = document.querySelector(".main-toggle");
-const toggleButtons = document.querySelectorAll('[data-action="toggle"]');
-const restartButtons = document.querySelectorAll('[data-action="restart"]');
-const presence = document.querySelector(".discord-presence");
-const presenceAvatar = document.querySelector(".presence-avatar");
-const presenceName = document.querySelector(".presence-name");
-const presenceStatus = document.querySelector(".presence-status");
-const viewCount = document.querySelector(".view-count");
-const developerName = document.querySelector(".developer-name");
+const $ = (selector) => document.querySelector(selector);
+const SITE = window.SITE;
+const shown = (list) => (list || []).filter((item) => !item.hidden);
+const esc = (value) =>
+  String(value ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const outside = 'target="_blank" rel="noopener noreferrer"';
 
-// Put your Discord user ID here. Join Lanyard Discord first for live status.
-const DISCORD_USER_ID = "1021433794705768518";
-const SUPABASE_CONFIG = window.SUPABASE_CONFIG || {};
-const DISCORD_STATUS_LABELS = {
-  online: "discord online",
-  idle: "discord idle",
-  dnd: "do not disturb",
-  offline: "discord offline",
-};
+// ── เนื้อหาจาก content.js ────────────────────────────────────
+$("#projects").innerHTML = shown(SITE.projects)
+  .map(
+    (p) => `
+    <article class="project" style="--tile:${esc(p.color)}">
+      <div class="project-image"><img src="${esc(p.image)}" alt="" /></div>
+      <div class="project-text">
+        <h2>${p.logo ? `<img src="${esc(p.logo)}" alt="" />` : ""}${esc(p.name)}</h2>
+        <p>${esc(p.description)}</p>
+        <a class="button" href="${esc(p.url)}" ${outside}>${esc(p.button || "เปิดเว็บ")}</a>
+        <div class="items">${shown(p.items)
+          .map((i) => `<a href="${esc(i.url)}" ${outside}><strong>${esc(i.name)}</strong><span>${esc(i.description)}</span></a>`)
+          .join("")}</div>
+      </div>
+    </article>`,
+  )
+  .join("");
 
-let discordSocket;
-let heartbeatTimer;
-let reconnectTimer;
+$(".cards").innerHTML = shown(SITE.links)
+  .map(
+    (l) => `
+    <a class="card" href="${esc(l.url)}" ${outside}>
+      <div class="card-image" style="--tile:${esc(l.color)}"><img class="${l.fit === "contain" ? "contain" : ""}" src="${esc(l.image)}" alt="" loading="lazy" /></div>
+      <small>${esc(l.place)}</small>
+      <h3>${esc(l.name)}</h3>
+      <p>${esc(l.description)}</p>
+      ${l.fact ? `<p class="fact">${esc(l.fact)}</p>` : ""}
+    </a>`,
+  )
+  .join("");
 
-function formatTime(totalSeconds) {
-  if (!Number.isFinite(totalSeconds)) return "0:00";
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = String(Math.floor(totalSeconds % 60)).padStart(2, "0");
-  return `${minutes}:${seconds}`;
-}
+// ── เครื่องเล่นเพลง ──────────────────────────────────────────
+const tracks = shown(SITE.tracks);
+const audio = $(".audio");
+const player = $(".player");
+const seek = $("#seek");
+let current = 0;
 
-function setPlaying(playing) {
-  page.dataset.playing = playing ? "true" : "false";
-  albumState.textContent = playing ? "pause" : "play";
-  mainToggle.setAttribute("aria-label", playing ? "Pause song" : "Play song");
-  mainToggle.classList.toggle("is-paused", playing);
-}
+$(".tracks").innerHTML = tracks
+  .map(
+    (t) => `
+    <li><button type="button">
+      <img src="${esc(t.image)}" alt="" loading="lazy" />
+      <div><strong>${esc(t.name)}</strong><span>${esc(t.artist)}</span></div>
+      <time>${esc(t.length)}</time>
+    </button></li>`,
+  )
+  .join("");
+const trackButtons = [...document.querySelectorAll(".tracks button")];
 
-function formatViewCount(count) {
-  return new Intl.NumberFormat("en-US").format(count);
-}
-
-function setViewCount(count) {
-  viewCount.textContent = formatViewCount(count);
-}
-
-function startDeveloperTypewriter() {
-  if (!developerName || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-
-  const text = developerName.dataset.text || developerName.textContent.trim();
-  let length = text.length;
-  let deleting = false;
-
-  const tick = () => {
-    developerName.textContent = text.slice(0, length);
-
-    if (!deleting && length === text.length) {
-      deleting = true;
-      window.setTimeout(tick, 1600);
-      return;
-    }
-
-    if (deleting && length === 0) {
-      deleting = false;
-      window.setTimeout(tick, 360);
-      return;
-    }
-
-    length += deleting ? -1 : 1;
-    window.setTimeout(tick, deleting ? 95 : 155);
-  };
-
-  window.setTimeout(tick, 1600);
-}
-
-async function syncViewCount() {
-  if (!viewCount) return;
-
-  const start = Number(viewCount.dataset.start || viewCount.textContent || 19);
-  const initialCount = Number.isFinite(start) ? start : 36;
-  setViewCount(initialCount);
-
-  const { url, anonKey, pageKey = "linkpage-wexz" } = SUPABASE_CONFIG;
-  if (!url || !anonKey) {
-    console.warn("Supabase view counter is not configured.");
-    return;
-  }
-
-  try {
-    const response = await fetch(`${url.replace(/\/$/, "")}/rest/v1/rpc/increment_page_view`, {
-      method: "POST",
-      cache: "no-store",
-      headers: {
-        apikey: anonKey,
-        Authorization: `Bearer ${anonKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ p_page_key: pageKey }),
-    });
-    if (!response.ok) throw new Error("View counter request failed");
-
-    const count = Number(await response.json());
-    if (!Number.isFinite(count)) throw new Error("View counter payload invalid");
-    setViewCount(count);
-  } catch {
-    console.warn("Unable to update the Supabase view counter.");
-  }
+function formatTime(total) {
+  if (!Number.isFinite(total)) return "0:00";
+  return `${Math.floor(total / 60)}:${String(Math.floor(total % 60)).padStart(2, "0")}`;
 }
 
 function syncTime() {
   const duration = audio.duration || 0;
-  const elapsed = audio.currentTime || 0;
-  const progress = duration ? Math.min(100, (elapsed / duration) * 100) : 0;
-
-  elapsedLabel.textContent = formatTime(elapsed);
-  durationLabel.textContent = formatTime(duration);
-  range.value = String(progress);
-  range.style.setProperty("--progress", `${progress}%`);
+  const progress = duration ? (audio.currentTime / duration) * 100 : 0;
+  $(".elapsed").textContent = formatTime(audio.currentTime);
+  $(".duration").textContent = formatTime(duration);
+  seek.value = String(progress);
+  seek.style.setProperty("--progress", `${progress}%`);
 }
 
-async function togglePlay() {
-  if (!audio.paused) {
-    audio.pause();
-    setPlaying(false);
-    return;
-  }
-
-  try {
-    await audio.play();
-    setPlaying(true);
-  } catch {
-    setPlaying(false);
-  }
+function syncPlaying() {
+  player.classList.toggle("is-playing", !audio.paused);
+  $("#toggle").setAttribute("aria-label", audio.paused ? "เล่นเพลง" : "หยุดเพลง");
 }
 
-function prepareAutoplayFallback() {
-  const retry = (event) => {
-    if (event?.target?.closest?.("a, button, input")) return;
-    cleanup();
-    audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
-  };
-  const cleanup = () => {
-    page.removeEventListener("pointerdown", retry);
-    window.removeEventListener("keydown", retry);
-  };
-
-  albumState.textContent = "tap";
-  page.addEventListener("pointerdown", retry);
-  window.addEventListener("keydown", retry);
+function loadTrack(index) {
+  current = (index + tracks.length) % tracks.length;
+  const track = tracks[current];
+  audio.src = encodeURI(track.file);
+  $(".player-cover").src = track.image;
+  $(".player-title strong").textContent = track.name;
+  $(".player-title span").textContent = track.artist;
+  trackButtons.forEach((b, i) => b.setAttribute("aria-current", String(i === current)));
+  syncTime();
 }
 
-async function autoplaySong() {
+const play = () => audio.play().catch(syncPlaying);
+const toggle = () => (audio.paused ? play() : audio.pause());
+
+function goTo(index) {
+  loadTrack(index);
+  play();
+}
+
+// เบราว์เซอร์มักบล็อกเสียงอัตโนมัติ จึงเริ่มเล่นตอนแตะหน้าเว็บครั้งแรก
+async function autoplay() {
   audio.volume = 0.78;
-
   try {
     await audio.play();
-    setPlaying(true);
   } catch {
-    setPlaying(false);
-    prepareAutoplayFallback();
+    const cleanup = () => {
+      window.removeEventListener("click", retry);
+      window.removeEventListener("keydown", retry);
+      audio.removeEventListener("play", cleanup);
+    };
+    const retry = (event) => {
+      if (event.target.closest?.("a, button, input")) return;
+      cleanup();
+      play();
+    };
+    window.addEventListener("click", retry);
+    window.addEventListener("keydown", retry);
+    audio.addEventListener("play", cleanup);
   }
 }
 
-function restartSong() {
-  audio.currentTime = 0;
-  syncTime();
-  if (!audio.paused) {
-    audio.play().catch(() => setPlaying(false));
-  }
+if (tracks.length) {
+  ["loadedmetadata", "timeupdate"].forEach((e) => audio.addEventListener(e, syncTime));
+  ["play", "pause"].forEach((e) => audio.addEventListener(e, syncPlaying));
+  audio.addEventListener("ended", () => goTo(current + 1));
+  seek.addEventListener("input", () => {
+    if (!audio.duration) return;
+    audio.currentTime = (Number(seek.value) / 100) * audio.duration;
+    syncTime();
+  });
+  $("#toggle").addEventListener("click", toggle);
+  $("#next").addEventListener("click", () => goTo(current + 1));
+  // เล่นไปเกิน 3 วินาที: เริ่มเพลงเดิมใหม่ ไม่เกิน: ย้อนไปเพลงก่อนหน้า
+  $("#prev").addEventListener("click", () => {
+    if (audio.currentTime > 3) audio.currentTime = 0;
+    else goTo(current - 1);
+  });
+  trackButtons.forEach((b, i) => b.addEventListener("click", () => (i === current ? toggle() : goTo(i))));
+  loadTrack(0);
+  autoplay();
+} else {
+  player.hidden = true;
+  $("#music").hidden = true;
 }
 
-function setDiscordStatus(status, label) {
-  if (!presence || !presenceStatus) return;
-  presence.dataset.status = status;
-  presenceStatus.textContent = label;
-}
+if (matchMedia("(prefers-reduced-motion: reduce)").matches) $(".hero-video").pause();
 
-function discordAvatarUrl(user) {
-  if (!user?.id || !user?.avatar) return "";
-  const extension = user.avatar.startsWith("a_") ? "gif" : "png";
-  return `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.${extension}?size=128`;
-}
-
-function applyDiscordPresence(data) {
-  const status = data?.discord_status || "offline";
-  const user = data?.discord_user;
-  const displayName = user?.display_name || user?.global_name || user?.username;
-  const avatar = discordAvatarUrl(user);
-
-  setDiscordStatus(status, DISCORD_STATUS_LABELS[status] || DISCORD_STATUS_LABELS.offline);
-  if (displayName && presenceName) presenceName.textContent = displayName;
-  if (avatar && presenceAvatar) presenceAvatar.src = avatar;
-}
-
-async function fetchDiscordPresence() {
-  const userId = DISCORD_USER_ID.trim();
-  if (!userId) {
-    setDiscordStatus("offline", DISCORD_STATUS_LABELS.offline);
-    return;
-  }
-
-  setDiscordStatus("loading", "checking discord");
-
+// ── ยอดเข้าชม (Supabase) ─────────────────────────────────────
+async function syncViewCount() {
+  const { url, anonKey, pageKey = "linkpage-wexz" } = window.SUPABASE_CONFIG || {};
+  if (!url || !anonKey) return;
   try {
-    const response = await fetch(`https://api.lanyard.rest/v1/users/${userId}`, {
+    const response = await fetch(`${url.replace(/\/$/, "")}/rest/v1/rpc/increment_page_view`, {
+      method: "POST",
       cache: "no-store",
+      headers: { apikey: anonKey, Authorization: `Bearer ${anonKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ p_page_key: pageKey }),
     });
-    if (!response.ok) throw new Error("Discord status request failed");
-
-    const payload = await response.json();
-    applyDiscordPresence(payload?.data);
+    const count = Number(await response.json());
+    if (!response.ok || !Number.isFinite(count)) throw new Error("bad response");
+    $(".view-count").textContent = count.toLocaleString("en-US");
+    $(".views").hidden = false;
   } catch {
-    setDiscordStatus("offline", DISCORD_STATUS_LABELS.offline);
+    console.warn("Unable to update the Supabase view counter.");
   }
 }
-
-function scheduleDiscordReconnect() {
-  clearTimeout(reconnectTimer);
-  reconnectTimer = setTimeout(connectDiscordPresence, 5000);
-}
-
-function connectDiscordPresence() {
-  const userId = DISCORD_USER_ID.trim();
-  if (!userId) {
-    setDiscordStatus("offline", DISCORD_STATUS_LABELS.offline);
-    return;
-  }
-
-  if (!("WebSocket" in window)) {
-    fetchDiscordPresence();
-    setInterval(fetchDiscordPresence, 30000);
-    return;
-  }
-
-  clearInterval(heartbeatTimer);
-  clearTimeout(reconnectTimer);
-  setDiscordStatus("loading", "connecting discord");
-
-  const socket = new WebSocket("wss://api.lanyard.rest/socket");
-  discordSocket = socket;
-
-  socket.addEventListener("message", (event) => {
-    let message;
-    try {
-      message = JSON.parse(event.data);
-    } catch {
-      return;
-    }
-
-    if (message.op === 1) {
-      socket.send(JSON.stringify({ op: 2, d: { subscribe_to_id: userId } }));
-      heartbeatTimer = setInterval(() => {
-        if (socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ op: 3 }));
-        }
-      }, message.d?.heartbeat_interval || 30000);
-      return;
-    }
-
-    if (message.op === 0 && (message.t === "INIT_STATE" || message.t === "PRESENCE_UPDATE")) {
-      applyDiscordPresence(message.d);
-    }
-  });
-
-  socket.addEventListener("close", () => {
-    if (discordSocket !== socket) return;
-    clearInterval(heartbeatTimer);
-    scheduleDiscordReconnect();
-  });
-
-  socket.addEventListener("error", () => {
-    setDiscordStatus("offline", DISCORD_STATUS_LABELS.offline);
-  });
-}
-
-page.addEventListener("pointermove", (event) => {
-  page.style.setProperty("--mx", `${event.clientX}px`);
-  page.style.setProperty("--my", `${event.clientY}px`);
-});
-
-range.addEventListener("input", () => {
-  const duration = audio.duration || 0;
-  if (!duration) return;
-  audio.currentTime = (Number(range.value) / 100) * duration;
-  syncTime();
-});
-
-toggleButtons.forEach((button) => button.addEventListener("click", togglePlay));
-restartButtons.forEach((button) => button.addEventListener("click", restartSong));
-
-audio.addEventListener("loadedmetadata", syncTime);
-audio.addEventListener("timeupdate", syncTime);
-audio.addEventListener("pause", () => setPlaying(false));
-audio.addEventListener("play", () => setPlaying(true));
-audio.addEventListener("ended", () => setPlaying(false));
-
-syncTime();
 syncViewCount();
-connectDiscordPresence();
-autoplaySong();
-startDeveloperTypewriter();

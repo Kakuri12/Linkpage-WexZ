@@ -14,14 +14,3 @@ Alternative: open VS Code Terminal and run:
 
 You can also install the VS Code extension `Live Server`, then right-click
 `index.html` and choose `Open with Live Server`.
-
-## Discord live status
-
-Discord ID is already set in `script.js`:
-
-```js
-const DISCORD_USER_ID = "1021433794705768518";
-```
-
-The page uses Lanyard WebSocket for live status. Join Lanyard first:
-`https://discord.gg/lanyard`
